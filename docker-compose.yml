@@ -1,0 +1,61 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: alphasense-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-alphasense}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-alphasense}
+      POSTGRES_DB: ${POSTGRES_DB:-alphasense}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-alphasense}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: alphasense-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: .
+    container_name: alphasense-backend
+    env_file:
+      - .env
+    environment:
+      ALPHASENSE_API_HOST: 0.0.0.0
+      ALPHASENSE_API_PORT: 8000
+      ALPHASENSE_DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-alphasense}:${POSTGRES_PASSWORD:-alphasense}@postgres:5432/${POSTGRES_DB:-alphasense}
+      ALPHASENSE_REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "alphasense.app.backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  frontend:
+    build: .
+    container_name: alphasense-frontend
+    env_file:
+      - .env
+    ports:
+      - "8501:8501"
+    depends_on:
+      - backend
+    command: ["streamlit", "run", "alphasense/app/frontend/app.py", "--server.address=0.0.0.0", "--server.port=8501"]
+
+volumes:
+  postgres_data:
