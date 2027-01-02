@@ -1,0 +1,31 @@
+services:
+  - type: web
+    name: alphasense-dashboard
+    runtime: python
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: streamlit run streamlit_app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    envVars:
+      - key: ALPHASENSE_ENV
+        value: production
+      - key: ALPHASENSE_MARKET_TIMEZONE
+        value: Asia/Kolkata
+      - key: ALPHASENSE_DATABASE_URL
+        value: sqlite:///./alphasense_prod.db
+      - key: PYTHON_VERSION
+        value: 3.12.7
+
+  - type: web
+    name: alphasense-api
+    runtime: python
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: uvicorn alphasense.app.backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ALPHASENSE_ENV
+        value: production
+      - key: ALPHASENSE_MARKET_TIMEZONE
+        value: Asia/Kolkata
+      - key: ALPHASENSE_DATABASE_URL
+        value: sqlite:///./alphasense_prod.db
+      - key: PYTHON_VERSION
+        value: 3.12.7
