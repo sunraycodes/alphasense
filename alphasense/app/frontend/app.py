@@ -15,6 +15,13 @@ from alphasense.app.frontend.charts import (
     build_scenario_bar_chart,
     build_sector_bar_chart,
 )
+from alphasense.app.frontend.upstox_auth import (
+    disconnect_upstox_session,
+    get_session_upstox_provider,
+    handle_query_param_callback,
+    render_upstox_auth_form,
+    render_upstox_welcome_banner,
+)
 from alphasense.configs.settings import get_settings
 from alphasense.core.cache import create_cache_backend
 from alphasense.core.schemas import (
@@ -38,7 +45,6 @@ from alphasense.portfolio.simulator import (
 from alphasense.providers.base import Exchange
 from alphasense.providers.service import MarketDataService
 from alphasense.providers.universe import CURATED_INDIAN_UNIVERSE
-from alphasense.providers.upstox import create_upstox_provider_from_settings
 from alphasense.risk.service import RiskEngineService
 
 COMMON_NSE_SECTORS = sorted({s.sector for s in CURATED_INDIAN_UNIVERSE})
@@ -114,10 +120,10 @@ def _get_services() -> dict[str, object]:
         market_service=market_service,
         risk_free_rate_annual=settings.risk_free_rate_annual,
     )
-    upstox = create_upstox_provider_from_settings(settings, cache=cache)
 
     return {
         "settings": settings,
+        "cache": cache,
         "session_factory": session_factory,
         "market": market_service,
         "analysis": analysis_service,
@@ -127,7 +133,6 @@ def _get_services() -> dict[str, object]:
         "forecast": forecast_service,
         "news": news_service,
         "backtest": backtest_service,
-        "upstox": upstox,
     }
 
 
@@ -142,7 +147,11 @@ def render_app() -> None:
 
     services = _get_services()
     settings = services["settings"]
-    upstox = services["upstox"]
+    cache = services["cache"]
+
+    # Process Upstox OAuth2 ?code=...&state=... redirect inside this visitor's session.
+    handle_query_param_callback(settings, cache=cache)
+    upstox = get_session_upstox_provider(settings, cache=cache)
 
     freshness_badge = (
         '<span class="badge-live">Upstox Live Connected</span>'
@@ -167,6 +176,15 @@ def render_app() -> None:
         unsafe_allow_html=True,
     )
 
+    render_upstox_welcome_banner(settings, cache=cache, upstox=upstox)
+
+    if "pending_capital_inr" in st.session_state:
+        st.session_state["capital_inr_input"] = max(
+            1_000.0,
+            min(1_000_000_000.0, float(st.session_state.pop("pending_capital_inr"))),
+        )
+    st.session_state.setdefault("capital_inr_input", float(settings.default_capital_inr))
+
     with st.sidebar:
         st.header("Your Investment Constraints")
         st.caption("Enter your budget and maximum loss you can afford.")
@@ -175,8 +193,8 @@ def render_app() -> None:
             "Investment Capital (INR ₹)",
             min_value=1_000.0,
             max_value=1_000_000_000.0,
-            value=float(settings.default_capital_inr),
             step=5_000.0,
+            key="capital_inr_input",
         )
         loss_mode = st.radio(
             "Specify Maximum Acceptable Loss In",
@@ -462,14 +480,34 @@ def render_app() -> None:
 
         with col_up:
             st.markdown("**Upstox Account Sync**")
-            acct = upstox.get_account_summary()
-            if acct.connected and acct.funds:
-                st.success(acct.environment_note)
-                st.metric("Available Margin", f"₹{acct.funds.available_margin_inr:,.2f}")
-                if acct.holdings:
-                    st.dataframe([h.model_dump() for h in acct.holdings], use_container_width=True, hide_index=True)
+            if upstox.is_authenticated:
+                try:
+                    acct = upstox.get_account_summary()
+                    if acct.connected and acct.funds:
+                        st.success(acct.environment_note)
+                        margin = acct.funds.available_margin_inr
+                        st.metric("Available Margin", f"₹{margin:,.2f}")
+                        if margin >= 1_000.0:
+                            if st.button("Use Available Margin as Investment Capital", key="btn_use_upstox_margin"):
+                                st.session_state["pending_capital_inr"] = float(margin)
+                                st.rerun()
+                        if acct.holdings:
+                            st.dataframe([h.model_dump() for h in acct.holdings], use_container_width=True, hide_index=True)
+                    else:
+                        st.info(acct.environment_note)
+                except Exception as exc:
+                    st.error(f"Could not sync Upstox account (token may be expired or invalid): {exc}")
+                if st.button("Disconnect Upstox", key="btn_tracker_disconnect_upstox"):
+                    disconnect_upstox_session()
+                    st.rerun()
             else:
-                st.info(acct.environment_note)
+                st.info("Not connected yet. Sign in below to sync your own Upstox margin & holdings.")
+                render_upstox_auth_form(
+                    settings,
+                    cache=cache,
+                    key_prefix="tracker",
+                    show_skip_button=False,
+                )
 
             if st.button("Save Current Constraint Plan to Database"):
                 with services["session_factory"]() as db:
