@@ -22,7 +22,14 @@ from alphasense.app.frontend.upstox_auth import (
     render_upstox_auth_form,
     render_upstox_welcome_banner,
 )
+from alphasense.app.frontend.user_auth import (
+    get_current_user,
+    render_admin_usage_tab,
+    render_login_gate,
+    render_sidebar_account_badge,
+)
 from alphasense.configs.settings import get_settings
+from alphasense.core.auth import AuthService
 from alphasense.core.cache import create_cache_backend
 from alphasense.core.schemas import (
     InvestmentConstraints,
@@ -120,11 +127,20 @@ def _get_services() -> dict[str, object]:
         market_service=market_service,
         risk_free_rate_annual=settings.risk_free_rate_annual,
     )
+    auth_service = AuthService(session_factory=session_factory)
+    admin_pw = settings.admin_password.get_secret_value().strip()
+    if settings.admin_username.strip() and len(admin_pw) >= 6:
+        auth_service.ensure_admin_user(
+            username=settings.admin_username,
+            password=admin_pw,
+            full_name="Workspace Admin",
+        )
 
     return {
         "settings": settings,
         "cache": cache,
         "session_factory": session_factory,
+        "auth": auth_service,
         "market": market_service,
         "analysis": analysis_service,
         "risk": risk_service,
@@ -148,15 +164,43 @@ def render_app() -> None:
     services = _get_services()
     settings = services["settings"]
     cache = services["cache"]
+    auth_service: AuthService = services["auth"]
+
+    # Require username/password login so the owner knows who signed in and time spent.
+    current_user = get_current_user()
+    if current_user is None:
+        st.markdown(
+            f"""
+            <div class="main-header">
+                <h2 style="margin:0;">AlphaSense — AI-Powered Stock Intelligence &amp; Risk-First Investing</h2>
+                <p style="margin:0.35rem 0 0 0; color:#94a3b8;">
+                    Version {__version__} | Indian Equities (NSE &amp; BSE, {settings.market_timezone})
+                </p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        render_login_gate(auth_service)
+        return
+
+    elapsed_seconds = auth_service.record_heartbeat(
+        current_user.session_uuid,
+        increment_interactions=True,
+    )
 
     # Process Upstox OAuth2 ?code=...&state=... redirect inside this visitor's session.
     handle_query_param_callback(settings, cache=cache)
     upstox = get_session_upstox_provider(settings, cache=cache)
+    has_market_token = bool(settings.upstox_market_token.get_secret_value().strip())
 
     freshness_badge = (
         '<span class="badge-live">Upstox Live Connected</span>'
         if upstox.is_authenticated
-        else '<span class="badge-delayed">Research Mode: Delayed Market Feed</span>'
+        else (
+            '<span class="badge-live">Upstox Market Feed Ready</span>'
+            if has_market_token
+            else '<span class="badge-delayed">Research Mode: Delayed Market Feed</span>'
+        )
     )
 
     st.markdown(
@@ -174,6 +218,17 @@ def render_app() -> None:
         </div>
         """,
         unsafe_allow_html=True,
+    )
+
+    flash = st.session_state.pop("auth_flash", None)
+    if flash:
+        st.success(flash)
+
+    render_sidebar_account_badge(
+        user=current_user,
+        elapsed_seconds=elapsed_seconds,
+        auth_service=auth_service,
+        on_logout_cleanup=disconnect_upstox_session,
     )
 
     render_upstox_welcome_banner(settings, cache=cache, upstox=upstox)
@@ -279,6 +334,12 @@ def render_app() -> None:
     c4.metric("Risk Profile", constraints.risk_preference.value.title(), constraints.preferred_market.value)
 
     if analyze_clicked:
+        auth_service.log_activity(
+            current_user.user_id,
+            current_user.username,
+            "analyze_market",
+            f"capital={constraints.capital_inr:.0f}; max_loss={constraints.max_loss_inr:.0f}; horizon={constraints.horizon.value}",
+        )
         with st.spinner("Scanning Indian equities, evaluating risk budgets, and optimising portfolio..."):
             rec = services["portfolio"].recommend_portfolio(
                 constraints=constraints,
@@ -303,16 +364,19 @@ def render_app() -> None:
             else:
                 st.session_state["latest_simulation"] = None
 
-    tab_overview, tab_opps, tab_port, tab_news, tab_explorer, tab_tracker = st.tabs(
-        [
-            "A. Market Overview",
-            "B. Opportunities",
-            "C. Portfolio & Simulator",
-            "D. News Intelligence",
-            "E. Stock Explorer",
-            "F. Tracker, Backtest & Upstox",
-        ]
-    )
+    tab_labels = [
+        "A. Market Overview",
+        "B. Opportunities",
+        "C. Portfolio & Simulator",
+        "D. News Intelligence",
+        "E. Stock Explorer",
+        "F. Tracker, Backtest & Upstox",
+    ]
+    if current_user.role == "admin":
+        tab_labels.append("G. Admin Usage & Logs")
+    tabs = st.tabs(tab_labels)
+    tab_overview, tab_opps, tab_port, tab_news, tab_explorer, tab_tracker = tabs[:6]
+    tab_admin = tabs[6] if current_user.role == "admin" else None
 
     with tab_overview:
         st.subheader("Today's Indian Market Overview")
@@ -438,6 +502,12 @@ def render_app() -> None:
             index=0,
         )
         if st.button("Inspect Stock", key="btn_explore"):
+            auth_service.log_activity(
+                current_user.user_id,
+                current_user.username,
+                "explore_stock",
+                symbol_choice,
+            )
             exch = Exchange.BSE if preferred_market == MarketPreference.BSE else Exchange.NSE
             with st.spinner(f"Running full analysis, risk sizing, and ML forecast for {symbol_choice}..."):
                 st.session_state["exp_hist"] = services["market"].get_historical_ohlcv(symbol_choice, exchange=exch, period="1y")
@@ -468,6 +538,12 @@ def render_app() -> None:
         with col_bt:
             bt_sym = st.text_input("Backtest Symbol", value="RELIANCE")
             if st.button("Run Transaction-Cost-Aware Backtest"):
+                auth_service.log_activity(
+                    current_user.user_id,
+                    current_user.username,
+                    "run_backtest",
+                    bt_sym,
+                )
                 with st.spinner(f"Backtesting {bt_sym}..."):
                     st.session_state["bt_report"] = services["backtest"].run_backtest(
                         BacktestRequest(symbol=bt_sym, initial_capital_inr=constraints.capital_inr)
@@ -527,7 +603,17 @@ def render_app() -> None:
                         )
                     )
                     db.commit()
+                auth_service.log_activity(
+                    current_user.user_id,
+                    current_user.username,
+                    "save_plan",
+                    f"capital={constraints.capital_inr:.0f}; max_loss={constraints.max_loss_inr:.0f}",
+                )
                 st.success("Constraint profile saved.")
+
+    if tab_admin is not None:
+        with tab_admin:
+            render_admin_usage_tab(auth_service)
 
 
 if __name__ == "__main__":

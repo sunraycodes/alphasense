@@ -101,6 +101,15 @@ def test_oauth_exchange_stores_token_and_disconnect_clears_it() -> None:
 def test_dashboard_renders_upstox_welcome_card_for_new_visitor() -> None:
     app_path = Path(__file__).resolve().parents[1] / "streamlit_app.py"
     at = AppTest.from_file(str(app_path), default_timeout=30)
+    # Pre-authenticate a user session so the Upstox welcome card displays directly.
+    at.session_state["auth_user"] = {
+        "user_id": 1,
+        "username": "tester",
+        "full_name": "Test User",
+        "role": "user",
+        "session_uuid": "test-session-uuid",
+        "login_at_utc": "2027-01-02T04:00:00+00:00",
+    }
     at.run()
     assert len(at.exception) == 0, at.exception
     headings = " ".join(m.value for m in at.markdown)

@@ -175,7 +175,9 @@ def render_upstox_auth_form(
     api_key, api_secret, redirect_uri = resolve_upstox_app_credentials(settings, st.session_state)
     oauth_ready = bool(api_key and api_secret)
 
-    tab_oauth, tab_token = st.tabs(["Sign in with Upstox (OAuth2)", "Paste Daily Access Token"])
+    tab_oauth, tab_token = st.tabs(
+        ["Sign in with Upstox (OAuth2)", "Paste Token (Daily or 1-Yr Analytics)"]
+    )
 
     with tab_oauth:
         st.caption(
@@ -248,8 +250,9 @@ def render_upstox_auth_form(
 
     with tab_token:
         st.caption(
-            "Already generated today's Upstox access token? Paste it below. "
-            "It is kept only in your private session memory."
+            "Paste either your **daily OAuth token** (expires 3:30 AM IST; supports personal margin/holdings) "
+            "or a **1-year read-only Analytics Token** from Upstox Developer Apps → Analytics. "
+            "Kept only in your private session memory."
         )
         token_input = st.text_input(
             "Upstox Access Token",

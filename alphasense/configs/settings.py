@@ -40,6 +40,11 @@ class AppSettings(BaseSettings):
     upstox_api_secret: SecretStr = SecretStr("")
     upstox_redirect_uri: str = "http://127.0.0.1:8000/api/v1/auth/upstox/callback"
     upstox_access_token: SecretStr = SecretStr("")
+    upstox_market_token: SecretStr = SecretStr("")
+
+    # --- Optional Bootstrap Admin Account (Username/Password Login) ---
+    admin_username: str = ""
+    admin_password: SecretStr = SecretStr("")
 
     # --- Historical & Fundamental Providers ---
     fmp_api_key: SecretStr = SecretStr("")
